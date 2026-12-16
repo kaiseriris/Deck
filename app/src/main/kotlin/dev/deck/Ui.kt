@@ -686,8 +686,15 @@ private fun Setup(
         if (!termux) {
             Text("Termux is not installed yet. Install it above, then return here.", color = Color(0xFFE8A54B))
         } else if (!permissionGranted) {
-            Button(onClick = { permissionRequest.launch("com.termux.permission.RUN_COMMAND") }) { Text("Grant Deck access") }
-            Text("Android will ask whether Deck can run commands in Termux. Tap Allow.", color = Muted, fontSize = 14.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { permissionRequest.launch("com.termux.permission.RUN_COMMAND") }) { Text("Grant Deck access") }
+                OutlinedButton(onClick = {
+                    runCatching {
+                        ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}")))
+                    }.onFailure { onMessage(it.message ?: "Could not open Android app settings.") }
+                }) { Text("Android app settings") }
+            }
+            Text("If Android does not show a permission pop-up, open Deck's app settings and allow the Termux command permission under Permissions or Additional permissions.", color = Muted, fontSize = 14.sp)
         } else {
             Text("Android access is allowed ✓", color = Color(0xFF9CCB8A))
             Text("One more setting: in Termux, open Settings and turn on Allow external apps.", color = Muted, fontSize = 14.sp)
@@ -699,12 +706,12 @@ private fun Setup(
 
         Text("3. Install the files Deck needs", fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
         Button(
-            onClick = { send(Bridge.setupScript(), "Setup command sent. Keep Termux open while it installs packages, then tap Check setup.") },
+            onClick = { send(Bridge.setupScript(), "Setup opened in Termux. Accept the storage permission prompt, then leave Termux open while it installs.") },
             enabled = termux && permissionGranted
         ) { Text("Install required files") }
         Text("This can take a while and needs an internet connection. Do not close Termux until it finishes.", color = Muted, fontSize = 14.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { send(Bridge.probeScript(), "Check command sent. Wait a few seconds, then tap Check setup again.") }, enabled = termux && permissionGranted) { Text("Run check") }
+            OutlinedButton(onClick = { send(Bridge.probeScript(), "Check started in Termux.") }, enabled = termux && permissionGranted) { Text("Run check") }
             OutlinedButton(onClick = { setupLog = Bridge.readSetupLog(); probe = Bridge.readProbe() }) { Text("Refresh status") }
         }
         Text(
