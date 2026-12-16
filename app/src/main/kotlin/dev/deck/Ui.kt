@@ -172,7 +172,7 @@ fun DeckApp() {
             return
         }
         try {
-            Bridge.launch(ctx, g, prefs.getString("wine", "box64 wine") ?: "box64 wine")
+            Bridge.launch(ctx, g, prefs.getString("wine", "wine-stable") ?: "wine-stable")
             commit(games.map { if (it.id == g.id) it.copy(lastPlayed = System.currentTimeMillis()) else it })
             overlay = true
         } catch (e: Exception) {
@@ -631,7 +631,7 @@ private fun Setup(
 ) {
     val ctx = LocalContext.current
     val prefs = remember { ctx.getSharedPreferences("deck", Context.MODE_PRIVATE) }
-    var wine by remember { mutableStateOf(prefs.getString("wine", "box64 wine") ?: "box64 wine") }
+    var wine by remember { mutableStateOf(prefs.getString("wine", "wine-stable") ?: "wine-stable") }
     var runner by remember { mutableStateOf(prefs.getString("runner", "termux") ?: "termux") }
     var probe by remember { mutableStateOf(Bridge.readProbe()) }
     var setupLog by remember { mutableStateOf(Bridge.readSetupLog()) }
@@ -780,7 +780,7 @@ private fun Setup(
                     unfocusedLabelColor = Muted
                 )
             )
-            Text("Default: box64 wine. For xow64, use ~/xow64 r.", color = Muted, fontSize = 14.sp)
+            Text("Default: wine-stable (ARM Windows apps). x86/x64 games need a compatible translation layer.", color = Muted, fontSize = 14.sp)
             OutlinedButton(onClick = {
                 send(Bridge.xow64InstallScript(), "xow64 install command sent. Keep Termux open and follow its output.")
             }, enabled = termux && permissionGranted) { Text("Install community Wine (xow64)") }
