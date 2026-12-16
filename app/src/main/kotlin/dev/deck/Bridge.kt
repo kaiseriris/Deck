@@ -69,8 +69,8 @@ object Bridge {
             "if [ ! -w ${shQuote(root)} ]; then LOG=\"\$HOME/deck-last.log\"; fi",
             ": > \"\$LOG\"",
             "exec > >(tee -a \"\$LOG\") 2>&1",
-            "echo \$\$ > ${shQuote("$root/session.pid")}",
-            "trap 'rm -f $root/session.pid' EXIT",
+            "echo \$\$ > \"\$HOME/.deck/session.pid\"",
+            "trap 'rm -f \"\$HOME/.deck/session.pid\"' EXIT",
             "echo ${shQuote("---- Deck launch ${game.title} ----")}",
             "export DISPLAY=:0",
             "export PULSE_SERVER=127.0.0.1",
@@ -93,7 +93,7 @@ object Bridge {
     }
 
     fun stopScript(): String {
-        val pid = shQuote("${deckDir().absolutePath}/session.pid")
+        val pid = "\"\$HOME/.deck/session.pid\""
         return script(
             listOf(
                 "#!/data/data/com.termux/files/usr/bin/bash",
@@ -232,7 +232,7 @@ object Bridge {
 
     fun probeStamp(): Long = File(deckDir(), "probe.txt").lastModified()
 
-    fun run(ctx: Context, body: String) {
+    fun run(ctx: Context, body: String, background: Boolean = false) {
         if (!installed(ctx, TERMUX)) {
             throw IOException("Termux is not installed. Install the official Termux APK first.")
         }
@@ -245,7 +245,7 @@ object Bridge {
             putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash")
             putExtra("com.termux.RUN_COMMAND_ARGUMENTS", arrayOf("-lc", body))
             putExtra("com.termux.RUN_COMMAND_WORKDIR", "/data/data/com.termux/files/home")
-            putExtra("com.termux.RUN_COMMAND_BACKGROUND", false)
+            putExtra("com.termux.RUN_COMMAND_BACKGROUND", background)
             // Termux reads this extra with getStringExtra(), not getIntExtra().
             putExtra("com.termux.RUN_COMMAND_SESSION_ACTION", "0")
             putExtra("com.termux.RUN_COMMAND_COMMAND_LABEL", "Deck setup")
@@ -269,7 +269,7 @@ object Bridge {
     }
 
     fun launch(ctx: Context, game: Game, wineCommand: String) {
-        run(ctx, launchScript(game, wineCommand))
+        run(ctx, launchScript(game, wineCommand), background = true)
         Session.external = true
         Session.externalUntil = System.currentTimeMillis() + 12_000
         Session.process = null
@@ -280,7 +280,7 @@ object Bridge {
     }
 
     fun stop(ctx: Context) {
-        runCatching { run(ctx, stopScript()) }
+        runCatching { run(ctx, stopScript(), background = true) }
         Session.external = false
         Session.externalUntil = 0L
     }
