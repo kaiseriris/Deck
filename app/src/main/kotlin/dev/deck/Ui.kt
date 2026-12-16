@@ -3,6 +3,8 @@
 package dev.deck
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -100,15 +102,15 @@ private sealed interface Screen {
 
 private val HelpSteps = listOf(
     "Welcome to Deck" to
-        "Deck is the shelf and the start button for Windows games. The picture is drawn by Termux:X11, or by an engine pack you install yourself.",
-    "Install Termux" to
-        "Install Termux and Termux:X11 from their GitHub release pages. Skip the Play Store copy of Termux. In Termux, open Settings and turn on Allow external apps.",
-    "Install the runner" to
-        "Open Setup and press Install runner. Accept the storage prompt. If Wine is still missing, use the xow64 installer on that screen. It is a third-party script.",
-    "Add a game" to
-        "Put the extracted game on the phone. Open Add game, find the .exe, and it becomes a tile. On a Galaxy S24 new games start in Max FPS.",
+        "Deck is your game shelf. Add a Windows game, then tap its tile to start it.",
+    "Install two apps" to
+        "Install Termux and Termux:X11 from their GitHub release pages. Do not use the Play Store versions. Open Termux once so it can finish setting up.",
+    "Allow Deck to connect" to
+        "Open Setup from the home screen. It shows one step at a time and moves on by itself when each step is done. Keep Termux open during the last step.",
+    "Add your game" to
+        "Tap Add game, open the folder where your game is stored, and choose its .exe file. Downloads is a good place to start.",
     "Play" to
-        "Press A or tap the tile. Deck sends a script to Termux and opens Termux:X11. If the phone gets hot, switch that game to Balanced. The log stays on screen after the game exits."
+        "Tap your game's tile. If it does not start, open Setup and use Check setup. Deck will show what is missing."
 )
 
 private fun tintFor(title: String): Color =
@@ -172,7 +174,7 @@ fun DeckApp() {
             return
         }
         try {
-            Bridge.launch(ctx, g, prefs.getString("wine", "box64 wine") ?: "box64 wine")
+            Bridge.launch(ctx, g, prefs.getString("wine", "wine-stable") ?: "wine-stable")
             commit(games.map { if (it.id == g.id) it.copy(lastPlayed = System.currentTimeMillis()) else it })
             overlay = true
         } catch (e: Exception) {
@@ -259,7 +261,8 @@ fun DeckApp() {
                         games = games,
                         engine = engine,
                         onEngine = { enginePicker.launch(arrayOf("*/*")) },
-                        onMessage = { message = it }
+                        onMessage = { message = it },
+                        onClose = { screen = Screen.Home }
                     )
                     is Screen.Options -> {
                         val g = games.firstOrNull { it.id == s.id }
@@ -623,7 +626,7 @@ private fun RunningOverlay(title: String, onStop: () -> Unit, onClose: () -> Uni
 }
 
 @Composable
-private fun Setup(
+private fun SetupAdvanced(
     games: List<Game>,
     engine: EnginePack?,
     onEngine: () -> Unit,
@@ -631,102 +634,429 @@ private fun Setup(
 ) {
     val ctx = LocalContext.current
     val prefs = remember { ctx.getSharedPreferences("deck", Context.MODE_PRIVATE) }
-    var wine by remember { mutableStateOf(prefs.getString("wine", "box64 wine") ?: "box64 wine") }
+    var wine by remember { mutableStateOf(prefs.getString("wine", "wine-stable") ?: "wine-stable") }
     var runner by remember { mutableStateOf(prefs.getString("runner", "termux") ?: "termux") }
     var probe by remember { mutableStateOf(Bridge.readProbe()) }
+    var setupLog by remember { mutableStateOf(Bridge.readSetupLog()) }
+    var advanced by remember { mutableStateOf(false) }
+    var fileAccessGranted by remember {
+        mutableStateOf(Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager())
+    }
+    var permissionGranted by remember {
+        mutableStateOf(ctx.checkSelfPermission("com.termux.permission.RUN_COMMAND") == PackageManager.PERMISSION_GRANTED)
+    }
+    val permissionRequest = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        permissionGranted = granted
+        onMessage(if (granted) "Deck can now request commands from Termux." else "Android did not grant Deck access. You can try again here.")
+    }
     val termux = Bridge.installed(ctx, Bridge.TERMUX)
     val x11 = Bridge.installed(ctx, Bridge.X11)
 
-    fun send(body: String, ok: String) {
+    LaunchedEffect(Unit) {
+        while (true) {
+            permissionGranted = ctx.checkSelfPermission("com.termux.permission.RUN_COMMAND") == PackageManager.PERMISSION_GRANTED
+            fileAccessGranted = Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager()
+            setupLog = withContext(Dispatchers.IO) { Bridge.readSetupLog() }
+            probe = withContext(Dispatchers.IO) { Bridge.readProbe() }
+            delay(1500)
+        }
+    }
+
+    fun send(body: String, sent: String) {
         try {
+            if (!permissionGranted) {
+                onMessage("First tap Grant Deck access.")
+                return
+            }
             Bridge.run(ctx, body)
-            onMessage(ok)
+            onMessage(sent)
         } catch (e: Exception) {
-            onMessage(e.message ?: "Termux did not start.")
+            onMessage(e.message ?: "Termux could not start the command.")
         }
     }
 
     Column(
-        Modifier.fillMaxSize().padding(40.dp).verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        Modifier.fillMaxSize().padding(32.dp).verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Text("Setup", fontSize = 30.sp, fontWeight = FontWeight.Bold)
-        Text(
-            if (termux) "Termux is installed." else "Termux is not installed.",
-            color = if (termux) Muted else Color(0xFFE8A54B)
-        )
-        Text(
-            if (x11) "Termux:X11 is installed." else "Termux:X11 is not installed.",
-            color = if (x11) Muted else Color(0xFFE8A54B)
-        )
-        Text(
-            "In Termux, open Settings and turn on Allow external apps. Then come back here.",
-            color = Muted,
-            fontSize = 14.sp
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { Bridge.openUrl(ctx, Bridge.TERMUX_RELEASES) }) { Text("Termux releases") }
-            OutlinedButton(onClick = { Bridge.openUrl(ctx, Bridge.X11_RELEASES) }) { Text("X11 releases") }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (termux) OutlinedButton(onClick = {
-                runCatching { Bridge.openPackage(ctx, Bridge.TERMUX) }.onFailure { onMessage(it.message ?: "Could not open Termux.") }
-            }) { Text("Open Termux") }
-            if (x11) OutlinedButton(onClick = {
-                runCatching { Bridge.openPackage(ctx, Bridge.X11) }.onFailure { onMessage(it.message ?: "Could not open Termux:X11.") }
-            }) { Text("Open X11") }
-        }
-        Text("Runner", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Choice("Termux bridge", runner == "termux") {
-                runner = "termux"
-                prefs.edit().putString("runner", "termux").apply()
-            }
-            Choice("Engine pack", runner == "engine") {
-                runner = "engine"
-                prefs.edit().putString("runner", "engine").apply()
-            }
-        }
-        Text(
-            if (engine != null) "Engine pack: ${engine.name} ${engine.version}" else "No engine pack installed.",
-            color = Muted,
-            fontSize = 14.sp
-        )
-        OutlinedButton(onClick = onEngine) { Text(if (engine != null) "Replace engine pack" else "Install engine pack") }
-        OutlinedTextField(
-            value = wine,
-            onValueChange = {
-                wine = it
-                prefs.edit().putString("wine", it).apply()
-            },
-            singleLine = true,
-            label = { Text("Wine command") },
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedTextColor = Color.White,
-                unfocusedTextColor = Color.White,
-                focusedBorderColor = Accent,
-                unfocusedBorderColor = Muted,
-                cursorColor = Accent,
-                focusedLabelColor = Accent,
-                unfocusedLabelColor = Muted
-            )
-        )
-        Text("Default is box64 wine. After xow64, use ~/xow64 r. Galaxy S24 can then install Turnip.", color = Muted, fontSize = 14.sp)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { send(Bridge.setupScript(), "Runner install started in Termux.") }) { Text("Install runner") }
-            OutlinedButton(onClick = { send(Bridge.probeScript(), "Probe sent. Press Refresh in a few seconds.") }) { Text("Probe") }
-            OutlinedButton(onClick = { probe = Bridge.readProbe() }) { Text("Refresh") }
-        }
-        Text(probe, fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = Muted)
-        Button(onClick = {
-            send(Bridge.xow64InstallScript(), "xow64 installer started. It is third-party and can take a while.")
-        }) { Text("Install community Wine (xow64)") }
-        OutlinedButton(onClick = { send(Bridge.turnipScript(), "Turnip install started in Termux.") }) { Text("Use Turnip driver") }
-        Text("DXVK 2.4.1 is pinned because newer builds want Vulkan features most phones do not have.", color = Muted, fontSize = 14.sp)
-        games.forEach { game ->
+        Text("Let's get Deck ready", fontSize = 30.sp, fontWeight = FontWeight.Bold)
+        Text("Do these three things once. After that, you can come straight back here to check things.", color = Muted, fontSize = 15.sp)
+
+        if (Build.VERSION.SDK_INT >= 30 && !fileAccessGranted) {
+            Text("Allow Deck to access your game files", fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
             OutlinedButton(onClick = {
-                send(Bridge.dxvkScript(game.id), "DXVK install started for ${game.title}.")
-            }) { Text("Install DXVK for ${game.title}") }
+                runCatching {
+                    ctx.startActivity(
+                        Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${ctx.packageName}"))
+                    )
+                }.onFailure { onMessage(it.message ?: "Could not open file access settings.") }
+            }) { Text("Allow file access") }
+            Text("Android needs this so Deck can find your games and read the Termux setup log.", color = Muted, fontSize = 14.sp)
+        }
+
+        Text("1. Install the two apps", fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { Bridge.openUrl(ctx, Bridge.TERMUX_RELEASES) }) { Text(if (termux) "Termux installed ✓" else "Get Termux") }
+            OutlinedButton(onClick = { Bridge.openUrl(ctx, Bridge.X11_RELEASES) }) { Text(if (x11) "X11 installed ✓" else "Get Termux:X11") }
+        }
+        Text("Install the APKs from those release pages, then open Termux once.", color = Muted, fontSize = 14.sp)
+
+        Text("2. Let Deck connect to Termux", fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+        if (!termux) {
+            Text("Termux is not installed yet. Install it above, then return here.", color = Color(0xFFE8A54B))
+        } else if (!permissionGranted) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { permissionRequest.launch("com.termux.permission.RUN_COMMAND") }) { Text("Grant Deck access") }
+                OutlinedButton(onClick = {
+                    runCatching {
+                        ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}")))
+                    }.onFailure { onMessage(it.message ?: "Could not open Android app settings.") }
+                }) { Text("Android app settings") }
+            }
+            Text("If Android does not show a permission pop-up, open Deck's app settings and allow the Termux command permission under Permissions or Additional permissions.", color = Muted, fontSize = 14.sp)
+        } else {
+            Text("Android access is allowed ✓", color = Color(0xFF9CCB8A))
+            Text("One more step: Termux needs one line pasted into it. The simple Setup screen walks you through that.", color = Muted, fontSize = 14.sp)
+            OutlinedButton(onClick = {
+                runCatching { Bridge.openPackage(ctx, Bridge.TERMUX) }
+                    .onFailure { onMessage(it.message ?: "Could not open Termux.") }
+            }) { Text("Open Termux settings") }
+        }
+
+        Text("3. Install the files Deck needs", fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+        Button(
+            onClick = { send(Bridge.setupScript(), "Setup opened in Termux. Accept the storage permission prompt, then leave Termux open while it installs.") },
+            enabled = termux && permissionGranted
+        ) { Text("Install required files") }
+        Text("This can take a while and needs an internet connection. Do not close Termux until it finishes.", color = Muted, fontSize = 14.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { send(Bridge.probeScript(), "Check started in Termux.") }, enabled = termux && permissionGranted) { Text("Run check") }
+            OutlinedButton(onClick = { setupLog = Bridge.readSetupLog(); probe = Bridge.readProbe() }) { Text("Refresh status") }
+        }
+        Text(
+            when {
+                setupLog.contains("DECK_SETUP_DONE") -> "Setup finished successfully."
+                setupLog.contains("DECK_SETUP_FAILED") -> "Setup stopped because a command failed. See the last lines below."
+                setupLog.contains("DECK_SETUP_RUNNING") -> "Setup is running. Keep Termux open."
+                else -> "Setup has not run yet."
+            },
+            color = if (setupLog.contains("DECK_SETUP_FAILED")) Color(0xFFE8A54B) else Muted,
+            fontSize = 14.sp
+        )
+        Text(setupLog, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = Muted)
+        Text("Diagnostics", fontWeight = FontWeight.SemiBold)
+        Text(probe, fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = Muted)
+
+        Text("Optional settings", fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+        OutlinedButton(onClick = { advanced = !advanced }) {
+            Text(if (advanced) "Hide advanced settings" else "Show advanced settings")
+        }
+        if (advanced) {
+            Text("Runner", fontWeight = FontWeight.SemiBold)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Choice("Termux", runner == "termux") {
+                    runner = "termux"
+                    prefs.edit().putString("runner", "termux").apply()
+                }
+                Choice("Engine pack", runner == "engine") {
+                    runner = "engine"
+                    prefs.edit().putString("runner", "engine").apply()
+                }
+            }
+            Text(if (engine != null) "Installed engine: ${engine.name} ${engine.version}" else "No engine pack installed.", color = Muted, fontSize = 14.sp)
+            OutlinedButton(onClick = onEngine) { Text(if (engine != null) "Replace engine pack" else "Install engine pack") }
+            OutlinedTextField(
+                value = wine,
+                onValueChange = {
+                    wine = it
+                    prefs.edit().putString("wine", it).apply()
+                },
+                singleLine = true,
+                label = { Text("Wine command") },
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = Color.White,
+                    unfocusedTextColor = Color.White,
+                    focusedBorderColor = Accent,
+                    unfocusedBorderColor = Muted,
+                    cursorColor = Accent,
+                    focusedLabelColor = Accent,
+                    unfocusedLabelColor = Muted
+                )
+            )
+            Text("Default: wine-stable (ARM Windows apps). x86/x64 games need a compatible translation layer.", color = Muted, fontSize = 14.sp)
+            OutlinedButton(onClick = {
+                send(Bridge.xow64InstallScript(), "xow64 install command sent. Keep Termux open and follow its output.")
+            }, enabled = termux && permissionGranted) { Text("Install community Wine (xow64)") }
+            OutlinedButton(onClick = {
+                send(Bridge.turnipScript(), "Turnip command sent to Termux.")
+            }, enabled = termux && permissionGranted) { Text("Use Turnip driver") }
+            Text("DXVK 2.4.1 is pinned for compatibility with older mobile GPUs.", color = Muted, fontSize = 14.sp)
+            games.forEach { game ->
+                OutlinedButton(onClick = {
+                    send(Bridge.dxvkScript(game.id), "DXVK command sent for ${game.title}. Keep Termux open.")
+                }, enabled = termux && permissionGranted) { Text("Install DXVK for ${game.title}") }
+            }
+        }
+    }
+}
+
+private const val RUN_PERMISSION = "com.termux.permission.RUN_COMMAND"
+
+private enum class SetupStep { TERMUX, X11, ALLOW_APP, FILES, CONNECT, INSTALL, DONE }
+
+@Composable
+private fun Setup(
+    games: List<Game>,
+    engine: EnginePack?,
+    onEngine: () -> Unit,
+    onMessage: (String) -> Unit,
+    onClose: () -> Unit
+) {
+    var showAll by remember { mutableStateOf(false) }
+    if (showAll) {
+        Box(Modifier.fillMaxSize()) {
+            SetupAdvanced(games, engine, onEngine, onMessage)
+            OutlinedButton(
+                onClick = { showAll = false },
+                modifier = Modifier.align(Alignment.TopEnd).padding(16.dp)
+            ) { Text("Simple setup") }
+        }
+    } else {
+        SetupWizard(onShowAll = { showAll = true }, onMessage = onMessage, onClose = onClose)
+    }
+}
+
+@Composable
+private fun StepText(title: String, body: String) {
+    Text(title, fontSize = 32.sp, fontWeight = FontWeight.Bold)
+    Text(body, fontSize = 18.sp, lineHeight = 26.sp)
+}
+
+@Composable
+private fun SetupWizard(onShowAll: () -> Unit, onMessage: (String) -> Unit, onClose: () -> Unit) {
+    val ctx = LocalContext.current
+    val prefs = remember { ctx.getSharedPreferences("deck", Context.MODE_PRIVATE) }
+    var termux by remember { mutableStateOf(Bridge.installed(ctx, Bridge.TERMUX)) }
+    var x11 by remember { mutableStateOf(Bridge.installed(ctx, Bridge.X11)) }
+    var allowed by remember {
+        mutableStateOf(ctx.checkSelfPermission(RUN_PERMISSION) == PackageManager.PERMISSION_GRANTED)
+    }
+    var files by remember { mutableStateOf(Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager()) }
+    var connected by remember { mutableStateOf(prefs.getBoolean("termux_ok", false)) }
+    var log by remember { mutableStateOf("") }
+    var testStart by remember { mutableStateOf(0L) }
+    var testing by remember { mutableStateOf(false) }
+    val primary = remember { FocusRequester() }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        allowed = granted
+        if (!granted) onMessage("Android said no. Tap Android app settings and allow the Termux permission there.")
+    }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            termux = Bridge.installed(ctx, Bridge.TERMUX)
+            x11 = Bridge.installed(ctx, Bridge.X11)
+            allowed = ctx.checkSelfPermission(RUN_PERMISSION) == PackageManager.PERMISSION_GRANTED
+            files = Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager()
+            log = withContext(Dispatchers.IO) { Bridge.readSetupLog() }
+            delay(1000)
+        }
+    }
+
+    LaunchedEffect(testStart) {
+        if (testStart > 0L) {
+            var waited = 0
+            while (waited < 20) {
+                delay(1000)
+                waited++
+                val stamp = withContext(Dispatchers.IO) { Bridge.probeStamp() }
+                if (stamp > testStart) {
+                    testing = false
+                    connected = true
+                    prefs.edit().putBoolean("termux_ok", true).apply()
+                    onMessage("Connected. Deck and Termux can talk.")
+                    return@LaunchedEffect
+                }
+            }
+            testing = false
+            onMessage("Termux did not answer. Check the four steps above, then press Test again.")
+        }
+    }
+
+    fun send(body: String): Boolean = try {
+        Bridge.run(ctx, body)
+        true
+    } catch (e: Exception) {
+        onMessage(e.message ?: "Termux could not start the command.")
+        false
+    }
+
+    fun openLink(url: String) {
+        runCatching { Bridge.openUrl(ctx, url) }.onFailure { onMessage(it.message ?: "Could not open the link.") }
+    }
+
+    fun appSettings(action: String) {
+        runCatching {
+            ctx.startActivity(Intent(action, Uri.parse("package:${ctx.packageName}")))
+        }.onFailure { onMessage(it.message ?: "Could not open Android settings.") }
+    }
+
+    val done = log.contains("DECK_SETUP_DONE")
+    val step = when {
+        !termux -> SetupStep.TERMUX
+        !x11 -> SetupStep.X11
+        !allowed -> SetupStep.ALLOW_APP
+        !files -> SetupStep.FILES
+        !connected -> SetupStep.CONNECT
+        !done -> SetupStep.INSTALL
+        else -> SetupStep.DONE
+    }
+    LaunchedEffect(step) {
+        delay(150)
+        runCatching { primary.requestFocus() }
+    }
+
+    Column(
+        Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 28.dp).verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                listOf(termux, x11, allowed && files, connected, done).joinToString("  ") { if (it) "●" else "○" },
+                fontSize = 18.sp,
+                color = Accent
+            )
+            Spacer(Modifier.weight(1f))
+            OutlinedButton(onClick = onShowAll) { Text("All options") }
+        }
+        when (step) {
+            SetupStep.TERMUX -> {
+                StepText(
+                    "Install Termux",
+                    "Termux is the app that runs the game engine behind the scenes. Tap the button, download the file whose name ends in arm64-v8a.apk, install it, then open Termux once and come back here. Use the GitHub download, not the Play Store one."
+                )
+                Button(onClick = { openLink(Bridge.TERMUX_RELEASES) }, modifier = Modifier.focusRequester(primary)) {
+                    Text("Get Termux")
+                }
+            }
+            SetupStep.X11 -> {
+                StepText(
+                    "Install Termux:X11",
+                    "Termux:X11 is the app that draws the game on your screen. Tap the button and download the .apk from the Nightly release (the universal one is fine), then install it."
+                )
+                Button(onClick = { openLink(Bridge.X11_RELEASES) }, modifier = Modifier.focusRequester(primary)) {
+                    Text("Get Termux:X11")
+                }
+            }
+            SetupStep.ALLOW_APP -> {
+                StepText(
+                    "Let Deck talk to Termux",
+                    "Android asks before one app may send commands to another. Tap Allow, then say yes in the pop-up."
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(onClick = { ask.launch(RUN_PERMISSION) }, modifier = Modifier.focusRequester(primary)) {
+                        Text("Allow")
+                    }
+                    OutlinedButton(onClick = { appSettings(Settings.ACTION_APPLICATION_DETAILS_SETTINGS) }) {
+                        Text("Android app settings")
+                    }
+                }
+                Text(
+                    "No pop-up? Open Android app settings, then Permissions, and allow the Termux permission.",
+                    fontSize = 14.sp,
+                    color = Muted
+                )
+            }
+            SetupStep.FILES -> {
+                StepText(
+                    "Let Deck see your files",
+                    "Deck needs this to find your games and to read what Termux reports back."
+                )
+                Button(
+                    onClick = { appSettings(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION) },
+                    modifier = Modifier.focusRequester(primary)
+                ) { Text("Allow file access") }
+            }
+            SetupStep.CONNECT -> {
+                StepText(
+                    "Connect Deck to Termux",
+                    "Termux has one setting you can only change by typing a line into it. Deck makes that easy:"
+                )
+                Text(
+                    "1. Tap Copy line.\n2. Tap Open Termux. Touch and hold the screen, tap Paste, press Enter. If Android asks about files, tap Allow.\n3. Close Termux completely (swipe it away in recent apps), then open it once more.\n4. Come back here and tap Test.",
+                    fontSize = 17.sp,
+                    lineHeight = 25.sp
+                )
+                Text(Bridge.ALLOW_LINE, fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = Muted)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("deck", Bridge.ALLOW_LINE))
+                            onMessage("Copied. Now open Termux and paste it.")
+                        },
+                        modifier = Modifier.focusRequester(primary)
+                    ) { Text("Copy line") }
+                    OutlinedButton(onClick = {
+                        runCatching { Bridge.openPackage(ctx, Bridge.TERMUX) }
+                            .onFailure { onMessage(it.message ?: "Could not open Termux.") }
+                    }) { Text("Open Termux") }
+                    Button(
+                        onClick = {
+                            testStart = System.currentTimeMillis()
+                            testing = true
+                            if (!send(Bridge.probeScript())) {
+                                testing = false
+                                testStart = 0L
+                            }
+                        },
+                        enabled = !testing
+                    ) { Text(if (testing) "Testing" else "Test") }
+                }
+            }
+            SetupStep.INSTALL -> {
+                val failed = log.contains("DECK_SETUP_FAILED")
+                val running = log.contains("DECK_SETUP_RUNNING") && !failed
+                StepText(
+                    "Install the engine parts",
+                    "Last step. Deck tells Termux to install the display server, sound and Wine. It needs internet and takes a few minutes. Keep Termux open until this screen says you are ready."
+                )
+                Button(
+                    onClick = { if (send(Bridge.setupScript())) onMessage("Setup started in Termux. Leave it open.") },
+                    modifier = Modifier.focusRequester(primary)
+                ) { Text(if (failed) "Try again" else if (running) "Run again" else "Install now") }
+                Text(
+                    when {
+                        failed -> "It stopped on an error. The last lines are below. Tap Try again."
+                        running -> "Installing. This screen updates by itself."
+                        else -> "Not started yet."
+                    },
+                    fontSize = 15.sp,
+                    color = if (failed) Color(0xFFE8A54B) else Muted
+                )
+                if (log.isNotBlank()) {
+                    Text(
+                        log.lines().takeLast(8).joinToString("\n"),
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        color = Muted
+                    )
+                }
+            }
+            SetupStep.DONE -> {
+                StepText(
+                    "You're ready",
+                    "Deck and Termux are connected and the engine parts are installed. Go back, pick a game tile and press play."
+                )
+                if (log.contains("DECK_MISSING")) {
+                    Text(
+                        "Heads up: the setup log says something could not be installed (box64 or wine). Games will not run until both exist. Open All options to try the other installer.",
+                        fontSize = 15.sp,
+                        color = Color(0xFFE8A54B)
+                    )
+                }
+                Button(onClick = onClose, modifier = Modifier.focusRequester(primary)) { Text("Back to my games") }
+            }
         }
     }
 }
