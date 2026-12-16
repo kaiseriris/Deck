@@ -634,6 +634,7 @@ private fun Setup(
     var wine by remember { mutableStateOf(prefs.getString("wine", "box64 wine") ?: "box64 wine") }
     var runner by remember { mutableStateOf(prefs.getString("runner", "termux") ?: "termux") }
     var probe by remember { mutableStateOf(Bridge.readProbe()) }
+    var setupLog by remember { mutableStateOf(Bridge.readSetupLog()) }
     var advanced by remember { mutableStateOf(false) }
     var permissionGranted by remember {
         mutableStateOf(ctx.checkSelfPermission("com.termux.permission.RUN_COMMAND") == PackageManager.PERMISSION_GRANTED)
@@ -644,6 +645,15 @@ private fun Setup(
     }
     val termux = Bridge.installed(ctx, Bridge.TERMUX)
     val x11 = Bridge.installed(ctx, Bridge.X11)
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            permissionGranted = ctx.checkSelfPermission("com.termux.permission.RUN_COMMAND") == PackageManager.PERMISSION_GRANTED
+            setupLog = withContext(Dispatchers.IO) { Bridge.readSetupLog() }
+            probe = withContext(Dispatchers.IO) { Bridge.readProbe() }
+            delay(1500)
+        }
+    }
 
     fun send(body: String, sent: String) {
         try {
@@ -695,8 +705,20 @@ private fun Setup(
         Text("This can take a while and needs an internet connection. Do not close Termux until it finishes.", color = Muted, fontSize = 14.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { send(Bridge.probeScript(), "Check command sent. Wait a few seconds, then tap Check setup again.") }, enabled = termux && permissionGranted) { Text("Run check") }
-            OutlinedButton(onClick = { probe = Bridge.readProbe() }) { Text("Check setup") }
+            OutlinedButton(onClick = { setupLog = Bridge.readSetupLog(); probe = Bridge.readProbe() }) { Text("Refresh status") }
         }
+        Text(
+            when {
+                setupLog.contains("DECK_SETUP_DONE") -> "Setup finished successfully."
+                setupLog.contains("DECK_SETUP_FAILED") -> "Setup stopped because a command failed. See the last lines below."
+                setupLog.contains("DECK_SETUP_RUNNING") -> "Setup is running. Keep Termux open."
+                else -> "Setup has not run yet."
+            },
+            color = if (setupLog.contains("DECK_SETUP_FAILED")) Color(0xFFE8A54B) else Muted,
+            fontSize = 14.sp
+        )
+        Text(setupLog, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = Muted)
+        Text("Diagnostics", fontWeight = FontWeight.SemiBold)
         Text(probe, fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = Muted)
 
         Text("Optional settings", fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
