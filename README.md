@@ -1,110 +1,66 @@
 # Deck
 
-Console-style launcher for Windows `.exe` games on Android.  
-Tiles, controller navigation, per-game performance profiles (Galaxy S24 defaults), and an in-app tutorial.
+Console launcher for Windows `.exe` games on Android. Tiles, a controller, and per-game profiles with Galaxy S24 defaults.
 
-Deck does **not** ship a full Windows compatibility layer. It launches whatever engine pack (or Termux bridge) you install. This keeps the APK small and lets you use the latest Box64 / Wine / DXVK / Turnip builds from the community.
+Deck does not ship Wine, Box64, DXVK, or Turnip. Those are huge, they go stale, and a display server has to be proven on your phone. Deck drives two runners:
 
-## Quick start (recommended path)
+- **Termux bridge (default).** Play sends a bash script to Termux with `RUN_COMMAND` and opens Termux:X11. You turn on **Allow external apps** in Termux once.
+- **Engine pack.** A `.tar.gz` with `engine.json` at the top. Deck extracts it and runs the `launch` command. Use this when you already have a rootfs you trust.
 
-### 1. Build & install the Deck APK
+## Install the APK
 
-- Push this repo (or run the **Build Deck APK** workflow by hand).
-- Download the `deck-debug-apk` artifact.
-- Sideload on your phone.  
-  `targetSdk` is intentionally 28 so the app can execute binaries from its private storage. Do **not** publish this build to Play Store as-is.
+Push to `main`, or run **Build Deck APK** by hand. Download the `deck-debug-apk` artifact and sideload it.
 
-Local build (optional):
+`targetSdk` is 28 on purpose so a sideloaded build can still read the shared storage layout and exec an engine pack from its private files. Do not ship this target to the Play Store as-is.
 
-```bash
-./gradlew assembleDebug
-# output: app/build/outputs/apk/debug/app-debug.apk
-```
+Local: `./gradlew assembleDebug` (wrapper pinned to Gradle 8.9).  
+Output: `app/build/outputs/apk/debug/app-debug.apk`.
 
-### 2. Engine: Termux bridge (Route A – recommended)
+## Termux bridge
 
-This is the fastest way to something that actually runs games on a Galaxy S24 / Adreno 750.
+1. Install [Termux](https://github.com/termux/termux-app/releases) and [Termux:X11](https://github.com/termux/termux-x11/releases) from GitHub. Skip the Play Store build of Termux.
+2. In Termux: Settings, turn on **Allow external apps**.
+3. In Deck: Setup, then **Install runner**. Accept the storage prompt.
+4. The installer asks Termux for `termux-x11-nightly`, `pulseaudio`, and, if the repos have them, `box64` and `wine`.
+5. If wine is missing, **Install community Wine (xow64)** runs the third-party installer from [ar37-rs/xow64-wine](https://github.com/ar37-rs/xow64-wine). Deck does not vendor that script. After it finishes, set the wine command to `~/xow64 r`. On a Galaxy S24 (Adreno 750), **Use Turnip driver** runs `~/xow64 vk=turnip`.
+6. Add the game's `.exe`. Play opens Termux:X11. Logs land in `/storage/emulated/0/Deck/last.log`.
 
-1. Install from F-Droid or the official GitHub releases:
-   - [Termux](https://github.com/termux/termux-app/releases)
-   - [Termux:X11](https://github.com/termux/termux-x11/releases)
-2. Open Termux and install a ready-made stack. Good options in 2025–2026:
-   - **Box64Droid** (simple scripts) – https://ilya114.github.io/Box64Droid/
-   - **XoW64-Wine** (Termux glibc + Box64 + Wine WoW64) – https://github.com/ar37-rs/xow64-wine
-   - **Mobox / termux-box** style installers
-3. Once Wine + Box64 + Turnip + DXVK work from Termux:X11, create a thin bridge so Deck can start a game.
+DXVK is optional and pinned to [2.4.1](https://github.com/doitsujin/dxvk/releases/download/v2.4.1/dxvk-2.4.1.tar.gz). Newer DXVK wants Vulkan features most phone drivers do not have. The button installs it into that game's Wine prefix.
 
-Example `engine.json` that Deck expects (place inside a `.tar.gz` and install via the app, or copy the folder to `files/engine/`):
+Wine command allows only letters, numbers, spaces, and `. / _ ~ -`, so a tile path cannot turn into a second shell command.
+
+## Engine pack
 
 ```json
 {
-  "name": "Termux-Bridge",
+  "name": "MyEngine",
   "version": "1",
   "launch": ["/system/bin/sh", "{root}/start.sh", "{exe}"],
   "stop": ["/system/bin/sh", "{root}/stop.sh"],
-  "env": {
-    "WINEPREFIX": "{prefix}"
-  }
+  "env": { "WINEPREFIX": "{prefix}" }
 }
 ```
 
-Your `start.sh` (inside the engine pack) is responsible for:
+`stop` and `env` are optional. Placeholders: `{root}` `{exe}` `{dir}` `{prefix}` `{width}` `{height}`.
 
-- Starting Termux:X11 if needed
-- Setting `DISPLAY`, `VK_ICD_FILENAMES`, `BOX64_*`, `DXVK_*`
-- Running `box64 wine "{exe}"` (or the equivalent for your chosen stack)
-- Optionally using `am start` / Termux intents so the game appears in the X11 activity
+`start.sh` has to bring up the display itself. Deck also sets `DECK_WIDTH`, `DECK_HEIGHT`, `DXVK_FRAME_RATE`, `DXVK_HUD`, and `BOX64_*` from the game's profile.
 
-Deck already injects:
+## What is not inside this APK
 
-- `DECK_WIDTH` / `DECK_HEIGHT`
-- `DXVK_FRAME_RATE` / `DXVK_HUD`
-- `BOX64_*` flags from the selected performance profile (Battery / Balanced / Max FPS)
+A blind copy of Box64, Wine, DXVK, and Turnip would be a guess, and it still needs a display server tested on your S24. The bridge is the part that can actually start once those tools are installed.
 
-### 3. Engine: fully bundled pack (Route B)
+Profiles and the S24 chip check (`SM8650`, `SM-S921` / `SM-S926` / `SM-S928`) are starting points, not a benchmark.
 
-Everything lives inside Deck’s private storage. You must supply:
-
-- arm64 glibc rootfs
-- Box64 build
-- x86_64 Wine (WoW64 preferred)
-- DXVK + Turnip (Adreno 750) driver
-- A working display server solution (the hard part)
-
-Provide links to the exact prebuilts you want and the first on-device log. Deck’s `Engine` class already extracts a `.tar.gz` that contains `engine.json` at the top level and runs the `launch` command list.
-
-## Project layout
+## Layout
 
 ```
 app/src/main/kotlin/dev/deck/
-  Config.kt     – paths, FPS presets, BOX64/DXVK env helpers
-  Device.kt     – S24 / SM8650 detection (unverified on real hardware)
-  Engine.kt     – tar.gz install, process launch/stop, log tail
-  Model.kt      – Game data class
-  Store.kt      – JSON library persistence
-  Ui.kt         – Compose UI (tiles, options, help, browse)
+  Bridge.kt    Termux scripts, RUN_COMMAND, X11
+  Config.kt    paths and BOX64 / DXVK profiles
+  Device.kt    S24 / SM8650 detection
+  Engine.kt    engine-pack extract, launch, stop, log tail
+  Model.kt     Game
+  Store.kt     library JSON
+  Ui.kt        shelf, setup, options, help
   MainActivity.kt
 ```
-
-## Status
-
-- UI and library management are complete.
-- Engine pack extraction and process launching are implemented.
-- **Never compiled or run on a real device in this workspace.**  
-  FPS presets and S24 detection values are heuristics – calibrate after the first successful run.
-- Display server + input bridge are **outside** this APK by design (Termux:X11 + Input Bridge is the practical path).
-
-## License / credits
-
-Deck itself is a thin launcher. The heavy lifting (Box64, Wine, Mesa/Turnip, DXVK, Termux) belongs to their respective upstream projects. Respect their licenses when you distribute engine packs.
-
----
-
-**Next steps for you**
-
-1. Run the GitHub Actions workflow and install the APK.
-2. Choose Route A and get a working `box64 wine notepad.exe` (or a simple game) inside Termux:X11.
-3. Write the 20–40 line `start.sh` / `stop.sh` that Deck will call, package it as a `.tar.gz` with `engine.json`, and install it from the app.
-4. Reply with the first `last_run.log` (Deck writes it) or any crash so we can tighten the profiles and env vars.
-
-This is the same architecture GameHub / Winlator-style launchers use under the hood – a polished frontend that drives a separate compatibility stack.
