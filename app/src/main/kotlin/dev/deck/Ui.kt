@@ -636,6 +636,9 @@ private fun Setup(
     var probe by remember { mutableStateOf(Bridge.readProbe()) }
     var setupLog by remember { mutableStateOf(Bridge.readSetupLog()) }
     var advanced by remember { mutableStateOf(false) }
+    var fileAccessGranted by remember {
+        mutableStateOf(Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager())
+    }
     var permissionGranted by remember {
         mutableStateOf(ctx.checkSelfPermission("com.termux.permission.RUN_COMMAND") == PackageManager.PERMISSION_GRANTED)
     }
@@ -649,6 +652,7 @@ private fun Setup(
     LaunchedEffect(Unit) {
         while (true) {
             permissionGranted = ctx.checkSelfPermission("com.termux.permission.RUN_COMMAND") == PackageManager.PERMISSION_GRANTED
+            fileAccessGranted = Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager()
             setupLog = withContext(Dispatchers.IO) { Bridge.readSetupLog() }
             probe = withContext(Dispatchers.IO) { Bridge.readProbe() }
             delay(1500)
@@ -674,6 +678,18 @@ private fun Setup(
     ) {
         Text("Let's get Deck ready", fontSize = 30.sp, fontWeight = FontWeight.Bold)
         Text("Do these three things once. After that, you can come straight back here to check things.", color = Muted, fontSize = 15.sp)
+
+        if (Build.VERSION.SDK_INT >= 30 && !fileAccessGranted) {
+            Text("Allow Deck to access your game files", fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+            OutlinedButton(onClick = {
+                runCatching {
+                    ctx.startActivity(
+                        Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${ctx.packageName}"))
+                    )
+                }.onFailure { onMessage(it.message ?: "Could not open file access settings.") }
+            }) { Text("Allow file access") }
+            Text("Android needs this so Deck can find your games and read the Termux setup log.", color = Muted, fontSize = 14.sp)
+        }
 
         Text("1. Install the two apps", fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
