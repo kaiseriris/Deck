@@ -108,27 +108,48 @@ object Bridge {
 
     fun setupScript(): String {
         val root = shQuote(deckDir().absolutePath)
+        val logPath = shQuote("${deckDir().absolutePath}/setup.log")
         return script(
             listOf(
                 "#!/data/data/com.termux/files/usr/bin/bash",
                 "# deck-setup",
-                "set -o pipefail",
-                "LOG=${shQuote("${deckDir().absolutePath}/setup.log")}",
-                "mkdir -p $root \"\$HOME/.deck\" 2>/dev/null || true",
-                "if [ ! -w $root ]; then LOG=\"\$HOME/deck-setup.log\"; fi",
+                "set -Eeuo pipefail",
+                "trap 'code=\$?; echo \"DECK_SETUP_FAILED exit=\$code line=\$LINENO\"; exit \$code' ERR",
+                "echo \"Allowing Termux to access your game files...\"",
+                "termux-setup-storage",
+                "mkdir -p $root \"\$HOME/.deck\"",
+                "test -w $root",
+                "LOG=$logPath",
+                ": > \"\$LOG\"",
                 "exec > >(tee -a \"\$LOG\") 2>&1",
-                "echo \"---- Deck setup ----\"",
-                "pkg update -y || true",
+                "echo \"DECK_SETUP_RUNNING\"",
+                "echo \"Updating Termux packages...\"",
+                "pkg update -y",
+                "echo \"Enabling the X11 repository...\"",
                 "pkg install -y x11-repo",
-                "pkg install -y termux-x11-nightly pulseaudio curl tar",
-                "pkg install -y tur-repo || true",
-                "pkg install -y box64 || echo \"DECK_MISSING box64\"",
-                "pkg install -y wine || echo \"DECK_MISSING wine\"",
-                "termux-setup-storage || true",
+                "pkg update -y",
+                "echo \"Installing display and audio support...\"",
+                "pkg install -y termux-x11-nightly pulseaudio curl tar wget",
+                "echo \"Enabling the TUR repository...\"",
+                "pkg install -y tur-repo",
+                "echo \"Refreshing package lists after enabling TUR...\"",
+                "pkg update -y",
+                "echo \"Installing the Termux Wine package...\"",
+                "if apt-cache show wine-stable >/dev/null 2>&1; then",
+                "  pkg install -y wine-stable",
+                "elif apt-cache show wine-devel >/dev/null 2>&1; then",
+                "  pkg install -y wine-devel",
+                "else",
+                "  echo \"Wine is not available for this Termux architecture/repository.\"",
+                "  echo \"Check that TUR is enabled and that this device uses a supported architecture.\"",
+                "  exit 1",
+                "fi",
+                "echo \"Checking required commands...\"",
+                "command -v wine-stable || command -v wine-devel || { echo \"Wine wrapper was not installed.\"; exit 1; }",
+                "command -v termux-x11",
+                "if command -v box64 >/dev/null 2>&1; then echo \"Box64 found (x86 Windows apps may be supported).\"; else echo \"Box64 is not installed. Native ARM Windows apps only; x86/x64 games need a compatible translation layer.\"; fi",
                 "echo \"DECK_SETUP_DONE\"",
-                "command -v box64 || echo \"box64 missing\"",
-                "command -v wine || echo \"wine missing\"",
-                "command -v termux-x11 || echo \"termux-x11 missing\""
+                "trap - ERR"
             )
         )
     }
@@ -141,7 +162,7 @@ object Bridge {
                 "# deck-probe",
                 "{",
                 "  echo \"box64=\$(command -v box64 || echo missing)\"",
-                "  echo \"wine=\$(command -v wine || echo missing)\"",
+                "  echo \"wine=$(command -v wine-stable || command -v wine-devel || command -v wine || echo missing)\"",
                 "  echo \"termux-x11=\$(command -v termux-x11 || echo missing)\"",
                 "  if [ -x \"\$HOME/xow64\" ]; then echo \"xow64=\$HOME/xow64\"; else echo \"xow64=missing\"; fi",
                 "} > $out 2>&1",
@@ -200,6 +221,14 @@ object Bridge {
         )
     }
 
+    fun readSetupLog(): String {
+        val primary = File(deckDir(), "setup.log")
+        val fallback = File("/data/data/com.termux/files/home/deck-setup.log")
+        val file = if (primary.isFile) primary else fallback
+        if (!file.isFile) return "No setup log yet. Tap Install required files to start."
+        return runCatching { Engine.tailLog(file, 80) }.getOrDefault("Could not read the setup log.")
+    }
+
     fun readProbe(): String {
         val file = File(deckDir(), "probe.txt")
         if (!file.isFile) return "No probe yet."
@@ -208,19 +237,22 @@ object Bridge {
 
     fun run(ctx: Context, body: String) {
         if (!installed(ctx, TERMUX)) {
-            throw IOException("Install Termux from its GitHub releases, not the Play Store.")
+            throw IOException("Termux is not installed. Install the official Termux APK first.")
         }
-        val dir = deckDir()
-        if (!dir.exists() && !dir.mkdirs() && !dir.isDirectory) {
-            throw IOException("Allow file access so Deck can write ${dir.absolutePath}")
+        if (ctx.checkSelfPermission("com.termux.permission.RUN_COMMAND") != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            throw IOException("Android has not granted Deck permission to run Termux commands. Open Android Settings → Apps → Deck → Permissions and allow Termux command access.")
         }
+        // Termux creates the shared Deck folder after its own storage permission is granted.
         val intent = Intent("com.termux.RUN_COMMAND").apply {
             setClassName(TERMUX, "com.termux.app.RunCommandService")
             putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash")
             putExtra("com.termux.RUN_COMMAND_ARGUMENTS", arrayOf("-lc", body))
             putExtra("com.termux.RUN_COMMAND_WORKDIR", "/data/data/com.termux/files/home")
             putExtra("com.termux.RUN_COMMAND_BACKGROUND", false)
-            putExtra("com.termux.RUN_COMMAND_SESSION_ACTION", 0)
+            // Termux reads this extra with getStringExtra(), not getIntExtra().
+            putExtra("com.termux.RUN_COMMAND_SESSION_ACTION", "0")
+            putExtra("com.termux.RUN_COMMAND_COMMAND_LABEL", "Deck setup")
+            putExtra("com.termux.RUN_COMMAND_COMMAND_DESCRIPTION", "Run the command requested by Deck.")
         }
         try {
             if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(intent) else ctx.startService(intent)
