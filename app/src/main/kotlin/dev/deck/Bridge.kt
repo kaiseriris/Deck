@@ -127,6 +127,7 @@ object Bridge {
                 "pkg update -y",
                 "echo \"Enabling the X11 repository...\"",
                 "pkg install -y x11-repo",
+                "pkg update -y",
                 "echo \"Installing display and audio support...\"",
                 "pkg install -y termux-x11-nightly pulseaudio curl tar wget",
                 "echo \"Enabling the TUR repository...\"",
