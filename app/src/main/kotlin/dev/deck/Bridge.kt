@@ -231,10 +231,7 @@ object Bridge {
         if (ctx.checkSelfPermission("com.termux.permission.RUN_COMMAND") != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             throw IOException("Android has not granted Deck permission to run Termux commands. Open Android Settings → Apps → Deck → Permissions and allow Termux command access.")
         }
-        val dir = deckDir()
-        if (!dir.exists() && !dir.mkdirs() && !dir.isDirectory) {
-            throw IOException("Allow file access so Deck can write ${dir.absolutePath}")
-        }
+        // Termux creates the shared Deck folder after its own storage permission is granted.
         val intent = Intent("com.termux.RUN_COMMAND").apply {
             setClassName(TERMUX, "com.termux.app.RunCommandService")
             putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash")
