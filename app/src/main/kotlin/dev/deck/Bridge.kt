@@ -161,7 +161,7 @@ object Bridge {
                 "# deck-probe",
                 "{",
                 "  echo \"box64=\$(command -v box64 || echo missing)\"",
-                "  echo \"wine=\$(command -v wine || echo missing)\"",
+                "  echo \"wine=$(command -v wine-stable || command -v wine-devel || command -v wine || echo missing)\"",
                 "  echo \"termux-x11=\$(command -v termux-x11 || echo missing)\"",
                 "  if [ -x \"\$HOME/xow64\" ]; then echo \"xow64=\$HOME/xow64\"; else echo \"xow64=missing\"; fi",
                 "} > $out 2>&1",
