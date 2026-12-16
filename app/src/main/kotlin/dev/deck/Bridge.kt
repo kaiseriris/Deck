@@ -14,6 +14,12 @@ object Bridge {
     const val X11 = "com.termux.x11"
     const val TERMUX_RELEASES = "https://github.com/termux/termux-app/releases"
     const val X11_RELEASES = "https://github.com/termux/termux-x11/releases"
+
+    // The one line the user pastes into Termux. Termux has no switch for allow-external-apps, it is a
+    // line in ~/.termux/termux.properties. The storage request lets Termux write the Deck folder.
+    const val ALLOW_LINE =
+        "mkdir -p ~/.termux && { grep -q '^allow-external-apps=true' ~/.termux/termux.properties 2>/dev/null || " +
+            "echo 'allow-external-apps=true' >> ~/.termux/termux.properties; } ; termux-setup-storage"
     const val DXVK_URL =
         "https://github.com/doitsujin/dxvk/releases/download/v2.4.1/dxvk-2.4.1.tar.gz"
 
@@ -224,6 +230,8 @@ object Bridge {
         return runCatching { file.readText().take(2000) }.getOrDefault("Could not read the probe.")
     }
 
+    fun probeStamp(): Long = File(deckDir(), "probe.txt").lastModified()
+
     fun run(ctx: Context, body: String) {
         if (!installed(ctx, TERMUX)) {
             throw IOException("Termux is not installed. Install the official Termux APK first.")
@@ -246,7 +254,7 @@ object Bridge {
         try {
             if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(intent) else ctx.startService(intent)
         } catch (_: SecurityException) {
-            throw IOException("Termux blocked Deck. In Termux, open Settings and turn on Allow external apps.")
+            throw IOException("Termux blocked Deck. Open Deck Setup and finish the Connect step: Termux needs one line pasted into it.")
         }
     }
 

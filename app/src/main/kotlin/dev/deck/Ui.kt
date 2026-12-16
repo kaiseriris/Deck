@@ -3,6 +3,8 @@
 package dev.deck
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -104,7 +106,7 @@ private val HelpSteps = listOf(
     "Install two apps" to
         "Install Termux and Termux:X11 from their GitHub release pages. Do not use the Play Store versions. Open Termux once so it can finish setting up.",
     "Allow Deck to connect" to
-        "In Termux, open Settings and turn on Allow external apps. Back in Deck, open Setup and tap Grant access if Android asks. Then tap Install required files and leave Termux open while it works.",
+        "Open Setup from the home screen. It shows one step at a time and moves on by itself when each step is done. Keep Termux open during the last step.",
     "Add your game" to
         "Tap Add game, open the folder where your game is stored, and choose its .exe file. Downloads is a good place to start.",
     "Play" to
@@ -259,7 +261,8 @@ fun DeckApp() {
                         games = games,
                         engine = engine,
                         onEngine = { enginePicker.launch(arrayOf("*/*")) },
-                        onMessage = { message = it }
+                        onMessage = { message = it },
+                        onClose = { screen = Screen.Home }
                     )
                     is Screen.Options -> {
                         val g = games.firstOrNull { it.id == s.id }
@@ -623,7 +626,7 @@ private fun RunningOverlay(title: String, onStop: () -> Unit, onClose: () -> Uni
 }
 
 @Composable
-private fun Setup(
+private fun SetupAdvanced(
     games: List<Game>,
     engine: EnginePack?,
     onEngine: () -> Unit,
@@ -713,7 +716,7 @@ private fun Setup(
             Text("If Android does not show a permission pop-up, open Deck's app settings and allow the Termux command permission under Permissions or Additional permissions.", color = Muted, fontSize = 14.sp)
         } else {
             Text("Android access is allowed ✓", color = Color(0xFF9CCB8A))
-            Text("One more setting: in Termux, open Settings and turn on Allow external apps.", color = Muted, fontSize = 14.sp)
+            Text("One more step: Termux needs one line pasted into it. The simple Setup screen walks you through that.", color = Muted, fontSize = 14.sp)
             OutlinedButton(onClick = {
                 runCatching { Bridge.openPackage(ctx, Bridge.TERMUX) }
                     .onFailure { onMessage(it.message ?: "Could not open Termux.") }
@@ -792,6 +795,267 @@ private fun Setup(
                 OutlinedButton(onClick = {
                     send(Bridge.dxvkScript(game.id), "DXVK command sent for ${game.title}. Keep Termux open.")
                 }, enabled = termux && permissionGranted) { Text("Install DXVK for ${game.title}") }
+            }
+        }
+    }
+}
+
+private const val RUN_PERMISSION = "com.termux.permission.RUN_COMMAND"
+
+private enum class SetupStep { TERMUX, X11, ALLOW_APP, FILES, CONNECT, INSTALL, DONE }
+
+@Composable
+private fun Setup(
+    games: List<Game>,
+    engine: EnginePack?,
+    onEngine: () -> Unit,
+    onMessage: (String) -> Unit,
+    onClose: () -> Unit
+) {
+    var showAll by remember { mutableStateOf(false) }
+    if (showAll) {
+        Box(Modifier.fillMaxSize()) {
+            SetupAdvanced(games, engine, onEngine, onMessage)
+            OutlinedButton(
+                onClick = { showAll = false },
+                modifier = Modifier.align(Alignment.TopEnd).padding(16.dp)
+            ) { Text("Simple setup") }
+        }
+    } else {
+        SetupWizard(onShowAll = { showAll = true }, onMessage = onMessage, onClose = onClose)
+    }
+}
+
+@Composable
+private fun StepText(title: String, body: String) {
+    Text(title, fontSize = 32.sp, fontWeight = FontWeight.Bold)
+    Text(body, fontSize = 18.sp, lineHeight = 26.sp)
+}
+
+@Composable
+private fun SetupWizard(onShowAll: () -> Unit, onMessage: (String) -> Unit, onClose: () -> Unit) {
+    val ctx = LocalContext.current
+    val prefs = remember { ctx.getSharedPreferences("deck", Context.MODE_PRIVATE) }
+    var termux by remember { mutableStateOf(Bridge.installed(ctx, Bridge.TERMUX)) }
+    var x11 by remember { mutableStateOf(Bridge.installed(ctx, Bridge.X11)) }
+    var allowed by remember {
+        mutableStateOf(ctx.checkSelfPermission(RUN_PERMISSION) == PackageManager.PERMISSION_GRANTED)
+    }
+    var files by remember { mutableStateOf(Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager()) }
+    var connected by remember { mutableStateOf(prefs.getBoolean("termux_ok", false)) }
+    var log by remember { mutableStateOf("") }
+    var testStart by remember { mutableStateOf(0L) }
+    var testing by remember { mutableStateOf(false) }
+    val primary = remember { FocusRequester() }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        allowed = granted
+        if (!granted) onMessage("Android said no. Tap Android app settings and allow the Termux permission there.")
+    }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            termux = Bridge.installed(ctx, Bridge.TERMUX)
+            x11 = Bridge.installed(ctx, Bridge.X11)
+            allowed = ctx.checkSelfPermission(RUN_PERMISSION) == PackageManager.PERMISSION_GRANTED
+            files = Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager()
+            log = withContext(Dispatchers.IO) { Bridge.readSetupLog() }
+            delay(1000)
+        }
+    }
+
+    LaunchedEffect(testStart) {
+        if (testStart > 0L) {
+            var waited = 0
+            while (waited < 20) {
+                delay(1000)
+                waited++
+                val stamp = withContext(Dispatchers.IO) { Bridge.probeStamp() }
+                if (stamp > testStart) {
+                    testing = false
+                    connected = true
+                    prefs.edit().putBoolean("termux_ok", true).apply()
+                    onMessage("Connected. Deck and Termux can talk.")
+                    return@LaunchedEffect
+                }
+            }
+            testing = false
+            onMessage("Termux did not answer. Check the four steps above, then press Test again.")
+        }
+    }
+
+    fun send(body: String): Boolean = try {
+        Bridge.run(ctx, body)
+        true
+    } catch (e: Exception) {
+        onMessage(e.message ?: "Termux could not start the command.")
+        false
+    }
+
+    fun openLink(url: String) {
+        runCatching { Bridge.openUrl(ctx, url) }.onFailure { onMessage(it.message ?: "Could not open the link.") }
+    }
+
+    fun appSettings(action: String) {
+        runCatching {
+            ctx.startActivity(Intent(action, Uri.parse("package:${ctx.packageName}")))
+        }.onFailure { onMessage(it.message ?: "Could not open Android settings.") }
+    }
+
+    val done = log.contains("DECK_SETUP_DONE")
+    val step = when {
+        !termux -> SetupStep.TERMUX
+        !x11 -> SetupStep.X11
+        !allowed -> SetupStep.ALLOW_APP
+        !files -> SetupStep.FILES
+        !connected -> SetupStep.CONNECT
+        !done -> SetupStep.INSTALL
+        else -> SetupStep.DONE
+    }
+    LaunchedEffect(step) {
+        delay(150)
+        runCatching { primary.requestFocus() }
+    }
+
+    Column(
+        Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 28.dp).verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                listOf(termux, x11, allowed && files, connected, done).joinToString("  ") { if (it) "●" else "○" },
+                fontSize = 18.sp,
+                color = Accent
+            )
+            Spacer(Modifier.weight(1f))
+            OutlinedButton(onClick = onShowAll) { Text("All options") }
+        }
+        when (step) {
+            SetupStep.TERMUX -> {
+                StepText(
+                    "Install Termux",
+                    "Termux is the app that runs the game engine behind the scenes. Tap the button, download the file whose name ends in arm64-v8a.apk, install it, then open Termux once and come back here. Use the GitHub download, not the Play Store one."
+                )
+                Button(onClick = { openLink(Bridge.TERMUX_RELEASES) }, modifier = Modifier.focusRequester(primary)) {
+                    Text("Get Termux")
+                }
+            }
+            SetupStep.X11 -> {
+                StepText(
+                    "Install Termux:X11",
+                    "Termux:X11 is the app that draws the game on your screen. Tap the button and download the .apk from the Nightly release (the universal one is fine), then install it."
+                )
+                Button(onClick = { openLink(Bridge.X11_RELEASES) }, modifier = Modifier.focusRequester(primary)) {
+                    Text("Get Termux:X11")
+                }
+            }
+            SetupStep.ALLOW_APP -> {
+                StepText(
+                    "Let Deck talk to Termux",
+                    "Android asks before one app may send commands to another. Tap Allow, then say yes in the pop-up."
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(onClick = { ask.launch(RUN_PERMISSION) }, modifier = Modifier.focusRequester(primary)) {
+                        Text("Allow")
+                    }
+                    OutlinedButton(onClick = { appSettings(Settings.ACTION_APPLICATION_DETAILS_SETTINGS) }) {
+                        Text("Android app settings")
+                    }
+                }
+                Text(
+                    "No pop-up? Open Android app settings, then Permissions, and allow the Termux permission.",
+                    fontSize = 14.sp,
+                    color = Muted
+                )
+            }
+            SetupStep.FILES -> {
+                StepText(
+                    "Let Deck see your files",
+                    "Deck needs this to find your games and to read what Termux reports back."
+                )
+                Button(
+                    onClick = { appSettings(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION) },
+                    modifier = Modifier.focusRequester(primary)
+                ) { Text("Allow file access") }
+            }
+            SetupStep.CONNECT -> {
+                StepText(
+                    "Connect Deck to Termux",
+                    "Termux has one setting you can only change by typing a line into it. Deck makes that easy:"
+                )
+                Text(
+                    "1. Tap Copy line.\n2. Tap Open Termux. Touch and hold the screen, tap Paste, press Enter. If Android asks about files, tap Allow.\n3. Close Termux completely (swipe it away in recent apps), then open it once more.\n4. Come back here and tap Test.",
+                    fontSize = 17.sp,
+                    lineHeight = 25.sp
+                )
+                Text(Bridge.ALLOW_LINE, fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = Muted)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("deck", Bridge.ALLOW_LINE))
+                            onMessage("Copied. Now open Termux and paste it.")
+                        },
+                        modifier = Modifier.focusRequester(primary)
+                    ) { Text("Copy line") }
+                    OutlinedButton(onClick = {
+                        runCatching { Bridge.openPackage(ctx, Bridge.TERMUX) }
+                            .onFailure { onMessage(it.message ?: "Could not open Termux.") }
+                    }) { Text("Open Termux") }
+                    Button(
+                        onClick = {
+                            testStart = System.currentTimeMillis()
+                            testing = true
+                            if (!send(Bridge.probeScript())) {
+                                testing = false
+                                testStart = 0L
+                            }
+                        },
+                        enabled = !testing
+                    ) { Text(if (testing) "Testing" else "Test") }
+                }
+            }
+            SetupStep.INSTALL -> {
+                val failed = log.contains("DECK_SETUP_FAILED")
+                val running = log.contains("DECK_SETUP_RUNNING") && !failed
+                StepText(
+                    "Install the engine parts",
+                    "Last step. Deck tells Termux to install the display server, sound and Wine. It needs internet and takes a few minutes. Keep Termux open until this screen says you are ready."
+                )
+                Button(
+                    onClick = { if (send(Bridge.setupScript())) onMessage("Setup started in Termux. Leave it open.") },
+                    modifier = Modifier.focusRequester(primary)
+                ) { Text(if (failed) "Try again" else if (running) "Run again" else "Install now") }
+                Text(
+                    when {
+                        failed -> "It stopped on an error. The last lines are below. Tap Try again."
+                        running -> "Installing. This screen updates by itself."
+                        else -> "Not started yet."
+                    },
+                    fontSize = 15.sp,
+                    color = if (failed) Color(0xFFE8A54B) else Muted
+                )
+                if (log.isNotBlank()) {
+                    Text(
+                        log.lines().takeLast(8).joinToString("\n"),
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        color = Muted
+                    )
+                }
+            }
+            SetupStep.DONE -> {
+                StepText(
+                    "You're ready",
+                    "Deck and Termux are connected and the engine parts are installed. Go back, pick a game tile and press play."
+                )
+                if (log.contains("DECK_MISSING")) {
+                    Text(
+                        "Heads up: the setup log says something could not be installed (box64 or wine). Games will not run until both exist. Open All options to try the other installer.",
+                        fontSize = 15.sp,
+                        color = Color(0xFFE8A54B)
+                    )
+                }
+                Button(onClick = onClose, modifier = Modifier.focusRequester(primary)) { Text("Back to my games") }
             }
         }
     }
